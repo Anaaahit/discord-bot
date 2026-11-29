@@ -2,3 +2,5 @@
 node_modules/
 rounds.json
 rounds.json.tmp
+families.json
+families.json.tmp

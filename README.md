@@ -13,8 +13,16 @@
 | `/babypet` | The parent gets one random imaginary pet for the baby. |
 | `/kick` | The parent announces a random funny kick, with a 10-minute rest between kicks. |
 | `/panic` | The parent starts a 60-second baby-sock panic. Two different members must press **Stay calm** to win. |
+| `/adopt user:@someone` | Invite someone to be your adopted child. They accept or decline. You can adopt any number of people. |
+| `/adopt sibling:@someone` | Invite someone to become your sibling. They must accept. |
+| `/abort` | Confirm ending your own active pregnancy game, cancelling its timers. |
+| `/abort user:@someone` | Remove your adopted child; otherwise ask that person to confirm ending their own active pregnancy game. |
+| `/abort sibling:@someone` | Confirm removal of your mutual sibling bond. |
+| `/family` | Show your adopted kids and siblings in this chat. |
 
 The parent can use their commands after accepting an invitation. Each parent can open one baby shower per round. Birth weight is a randomly generated game result.
+
+Family commands work without an active pregnancy. Adoption and sibling invitations expire after 10 minutes. Relationships persist in `families.json` and are separate for each server or shared DM. To choose between child and sibling, fill only one of the two Discord options (`user` or `sibling`). The bot’s status is **pregnancies yuppiee!!! so excited!**
 
 The defaults are four hours to the reveal and 24 hours from the gender choice to birth. Keep one copy of the bot running for on-time pings. It saves active rounds in `rounds.json` and checks overdue reminders when it starts again. If your Mac goes to sleep, reminders can arrive after the bot reconnects.
 

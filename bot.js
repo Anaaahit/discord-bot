@@ -6,6 +6,7 @@ import {
   UserSelectMenuBuilder,
 } from 'discord.js';
 import { activeRound, canUseRound, inviteBlocked, scopeFor } from './game-state.js';
+import { changeFamily, familyFor, hasChild, hasSibling } from './family-state.js';
 
 function minutes(name, fallback) {
   const value = Number(process.env[name] ?? fallback);
@@ -25,11 +26,27 @@ if (!token || (serverId && !/^\d{17,20}$/.test(serverId))) {
 
 const file = new URL('./rounds.json', import.meta.url);
 const temp = new URL('./rounds.json.tmp', import.meta.url);
+const familyFile = new URL('./families.json', import.meta.url);
+const familyTemp = new URL('./families.json.tmp', import.meta.url);
 let rounds = {};
+let families = { relationships: {}, invites: {} };
 try {
   rounds = JSON.parse(readFileSync(file, 'utf8'));
 } catch (error) {
   if (error.code !== 'ENOENT') throw error;
+}
+try {
+  families = JSON.parse(readFileSync(familyFile, 'utf8'));
+  families.relationships ??= {};
+  families.invites ??= {};
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+function saveFamilies(updated) {
+  writeFileSync(familyTemp, JSON.stringify(updated, null, 2), { mode: 0o600 });
+  renameSync(familyTemp, familyFile);
+  families = updated;
 }
 
 function save(id, record) {
@@ -76,10 +93,13 @@ const babyPets = [
   'a goose with an attitude',
 ];
 const kickMessages = [
-  'The baby just kicked the Wi-Fi router.',
-  'The baby is practicing karate in there.',
-  'The baby kicked exactly when someone said “bedtime.”',
-  'The baby wants everyone to know they are awake.',
+  '👶 The baby kicked the Wi-Fi router.',
+  '👶 The baby is practicing karate in there.',
+  '👶 The baby kicked exactly when someone said “bedtime.”',
+  '👶 The baby just shat themselves.',
+  '👶 The baby is bored hmph.',
+  '👶 The baby tells you to behave.',
+  '👶 The baby wants to watch some cartoons.',
 ];
 const randomItem = items => items[Math.floor(Math.random() * items.length)];
 
@@ -105,6 +125,7 @@ function closestGuess(round) {
 async function command(interaction) {
   const name = interaction.commandName;
   if (name === 'impregnant') return invite(interaction);
+  if (name === 'adopt' || name === 'abort' || name === 'family') return familyCommand(interaction);
   const target = name === 'guessbirth' ? (interaction.options.getUser('member')?.id ?? interaction.user.id) : interaction.user.id;
   const entry = activeRound(rounds, scopeFor(interaction), target);
   if (!entry) return privateReply(interaction, 'That member has no active pregnancy game.');
@@ -124,25 +145,25 @@ async function command(interaction) {
       }
     }
     const timing = round.stage === 'reveal'
-      ? 'Gender reveal ' + relative(round.due) + '. Estimated birth ' + relative(round.due + birthDelay) + ' if you reveal on time.'
-      : round.stage === 'party' ? 'Choose the gender to start the 24-hour birth timer.'
-      : round.stage === 'birth' ? 'Final choices open ' + relative(round.due) + '.'
-      : 'The baby has arrived. The kid invitation expires ' + relative(round.due) + '.';
+      ? '⏰ **The countdown is on!** Gender reveal ' + relative(round.due) + '. Estimated birth ' + relative(round.due + birthDelay) + ' if you reveal on time.'
+      : round.stage === 'party' ? '🎊 Choose the gender to start the 24-hour birth timer.'
+      : round.stage === 'birth' ? '🍼 Your baby is due ' + relative(round.due) + '.'
+      : '🧸 The baby has arrived. The kid invitation expires ' + relative(round.due) + '.';
     return privateReply(interaction, timing);
   }
   if (name === 'ultrasound') {
-    return interaction.reply({ content: mention(round.parent) + '’s ultrasound: ' + randomItem(ultrasoundFindings), allowedMentions: silent });
+    return interaction.reply({ content: '🩻 **' + mention(round.parent) + '’s ultrasound report:** ' + randomItem(ultrasoundFindings), allowedMentions: silent });
   }
   if (name === 'babyname') {
     const chosen = interaction.options.getString('name');
     if (chosen) {
       save(id, { ...round, name: chosen });
-      return interaction.reply({ content: 'Baby nickname chosen: ' + chosen + '.', allowedMentions: silent });
+      return interaction.reply({ content: '🍼 **Baby nickname chosen:** ' + chosen + '!', allowedMentions: silent });
     }
     const pool = [...babyNames];
     const suggestions = Array.from({ length: 3 }, () => pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
     return interaction.reply({
-      content: 'Baby name ideas: ' + suggestions.join(', ') + '. Use `/babyname name:` to pick your own nickname.' +
+      content: '🍼 **Baby name ideas:** ' + suggestions.join(', ') + '. Use `/babyname name:` to pick your own nickname.' +
         (round.name ? ' Current nickname: ' + round.name + '.' : ''), allowedMentions: silent,
     });
   }
@@ -150,7 +171,7 @@ async function command(interaction) {
     if (round.shower) return privateReply(interaction, 'Your baby shower is already open.');
     save(id, { ...round, shower: true });
     return interaction.reply({
-      content: mention(round.parent) + '’s baby shower is open! Pick a ridiculous gift. Gifts received: 0.',
+      content: '🎁 **' + mention(round.parent) + '’s baby shower is open!** Bring a tiny, completely unnecessary gift. Gifts so far: **0**.',
       components: [buttons(id, Object.entries(gifts).map(([key, label]) => ['gift_' + key, label, ButtonStyle.Primary]))],
       allowedMentions: silent,
     });
@@ -161,7 +182,7 @@ async function command(interaction) {
     }
     const grams = interaction.options.getInteger('grams', true);
     save(id, { ...round, guesses: { ...round.guesses, [interaction.user.id]: { grams, at: Date.now() } } });
-    return privateReply(interaction, 'Your guess of ' + grams + ' g is saved. You can change it before the timer ends.');
+    return privateReply(interaction, '⚖️ Your guess of **' + grams + ' g** is saved. You can change it before the timer ends.');
   }
   if (name === 'godparent') {
     if (round.context === InteractionContextType.BotDM) {
@@ -177,10 +198,10 @@ async function command(interaction) {
     }
     const invitation = { user: member.id, token: randomUUID().slice(0, 8), expiresAt: Date.now() + inviteDelay };
     return saveAndReply(id, round, { ...round, godparentInvite: invitation }, interaction, {
-      content: mention(member.id) + ', ' + mention(round.parent) + ' invites you to be the baby’s godparent! Reply ' +
+      content: '💌 ' + mention(member.id) + ', ' + mention(round.parent) + ' invites you to be the baby’s godparent! Reply ' +
         relative(invitation.expiresAt) + '.',
       components: [buttons(id, [
-        ['godparent_yes_' + invitation.token, 'Accept', ButtonStyle.Success],
+        ['godparent_yes_' + invitation.token, 'Accept 💖', ButtonStyle.Success],
         ['godparent_no_' + invitation.token, 'Decline', ButtonStyle.Secondary],
       ])],
       allowedMentions: ping(member.id),
@@ -190,7 +211,7 @@ async function command(interaction) {
     if (round.pet) return privateReply(interaction, 'Your baby already has ' + round.pet + '.');
     const pet = randomItem(babyPets);
     return saveAndReply(id, round, { ...round, pet }, interaction,
-      { content: mention(round.parent) + '’s baby adopted ' + pet + '!', allowedMentions: silent });
+      { content: '🐾 ' + mention(round.parent) + '’s baby adopted ' + pet + '!', allowedMentions: silent });
   }
   if (name === 'kick') {
     const now = Date.now();
@@ -201,7 +222,7 @@ async function command(interaction) {
       return privateReply(interaction, 'The baby is resting. Try another kick ' + relative(round.lastKickAt + inviteDelay) + '.');
     }
     return saveAndReply(id, round, { ...round, lastKickAt: now }, interaction,
-      { content: mention(round.parent) + ': ' + randomItem(kickMessages), allowedMentions: silent });
+      { content: randomItem(kickMessages), allowedMentions: silent });
   }
   if (name === 'panic') {
     if (round.context === InteractionContextType.BotDM) {
@@ -213,12 +234,149 @@ async function command(interaction) {
     if (round.panic?.endsAt > Date.now()) return privateReply(interaction, 'There is already a panic in progress.');
     const panic = { token: randomUUID().slice(0, 8), endsAt: Date.now() + 60000, helpers: [] };
     return saveAndReply(id, round, { ...round, panic }, interaction, {
-      content: mention(round.parent) + ' is panicking over a missing baby sock! Two people must press **Stay calm** ' +
+      content: '🚨 ' + mention(round.parent) + ' is panicking over a missing baby sock! Two people must press **Stay calm** ' +
         'before ' + relative(panic.endsAt) + '. Helpers: 0/2.',
       components: [buttons(id, [['calm_' + panic.token, 'Stay calm', ButtonStyle.Primary]])],
       allowedMentions: silent,
     });
   }
+}
+
+function familyButtons(id, confirm, cancel) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('family:' + id + ':yes').setLabel(confirm).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('family:' + id + ':no').setLabel(cancel).setStyle(ButtonStyle.Secondary),
+  );
+}
+
+async function familyCommand(interaction) {
+  const scope = scopeFor(interaction);
+  const owner = interaction.user.id;
+  const name = interaction.commandName;
+  if (name === 'family') {
+    const family = familyFor(families, scope);
+    const children = family.children[owner] ?? [];
+    const siblings = family.siblings[owner] ?? [];
+    return privateReply(interaction, '🏡 **Your family**\nAdopted kids (' + children.length + '): ' +
+      (children.length ? children.map(mention).join(', ') : 'none yet') + '\nSiblings: ' +
+      (siblings.length ? siblings.map(mention).join(', ') : 'none yet'));
+  }
+  const sibling = interaction.options.getUser('sibling');
+  const user = interaction.options.getUser('user');
+  if (sibling && user) return privateReply(interaction, 'Choose either `user` or `sibling`, not both.');
+  const other = sibling ?? user;
+  if (other && (other.bot || other.id === owner)) return privateReply(interaction, 'Choose another person in this chat.');
+  if (other && interaction.context === InteractionContextType.BotDM) {
+    return privateReply(interaction, 'Invite someone from a server or a chat with friends.');
+  }
+  if (name === 'adopt' && !other) return privateReply(interaction, 'Choose a person to adopt or invite as a sibling.');
+
+  let kind, recipient, content, confirm, cancel;
+  if (name === 'adopt') {
+    kind = sibling ? 'adopt_sibling' : 'adopt_child';
+    if (sibling ? hasSibling(families, scope, owner, other.id) : hasChild(families, scope, owner, other.id)) {
+      return privateReply(interaction, '🏡 You’re already family!');
+    }
+    recipient = other.id;
+    content = sibling
+      ? '💞 **A sibling invitation!** ' + mention(owner) + ' wants ' + mention(recipient) + ' to be their sibling. Do you accept?'
+      : '🧸 **An adoption invitation!** ' + mention(owner) + ' would like to adopt ' + mention(recipient) +
+        '. Do you want to join their family?';
+    confirm = sibling ? 'Accept sibling 💖' : 'Accept adoption 💖';
+    cancel = 'Decline';
+  } else if (sibling || (user && hasChild(families, scope, owner, user.id))) {
+    kind = sibling ? 'abort_sibling' : 'abort_child';
+    if (sibling && !hasSibling(families, scope, owner, sibling.id)) {
+      return privateReply(interaction, 'You and ' + mention(sibling.id) + ' aren’t siblings here.');
+    }
+    recipient = owner;
+    content = sibling ? '🕊️ Remove your sibling bond with ' + mention(sibling.id) + '?'
+      : '🕊️ Remove ' + mention(user.id) + ' from your adopted kids?';
+    confirm = 'Confirm removal'; cancel = 'Keep family';
+  } else {
+    const target = user?.id ?? owner;
+    const entry = activeRound(rounds, scope, target);
+    if (!entry) return privateReply(interaction, 'That person has no active pregnancy game here.');
+    kind = user ? 'abort_pregnancy' : 'abort_self';
+    recipient = target;
+    content = user
+      ? '🕊️ ' + mention(owner) + ' asked ' + mention(target) + ' to end their current pregnancy game. ' +
+        mention(target) + ', only you can confirm this.'
+      : '🕊️ End your current pregnancy game? This will cancel its reveal and birth timers.';
+    confirm = 'Confirm'; cancel = 'Keep playing';
+  }
+
+  const id = randomUUID();
+  const expiresAt = Date.now() + inviteDelay;
+  const request = { kind, scope, owner, other: other?.id, recipient, expiresAt, channel: interaction.channelId };
+  saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
+  try {
+    await interaction.reply({
+      content: content + (name === 'adopt' ? '\nReply ' + relative(expiresAt) + '.' : ''),
+      components: [familyButtons(id, confirm, cancel)],
+      ...(recipient === owner ? { flags: MessageFlags.Ephemeral } : {}),
+      allowedMentions: recipient === owner ? silent : ping(recipient),
+    });
+  } catch (error) {
+    const invites = { ...families.invites };
+    delete invites[id];
+    saveFamilies({ ...families, invites });
+    throw error;
+  }
+}
+
+async function familyResponse(interaction) {
+  const [, id, action] = interaction.customId.split(':');
+  const request = families.invites[id];
+  if (!request) return privateReply(interaction, 'This invitation has already ended.');
+  if (request.scope !== scopeFor(interaction) || request.channel !== interaction.channelId) {
+    return privateReply(interaction, 'This invitation belongs to another chat.');
+  }
+  if (request.recipient !== interaction.user.id) {
+    return privateReply(interaction, 'This choice is for ' + mention(request.recipient) + '.');
+  }
+  const invites = { ...families.invites };
+  delete invites[id];
+  saveFamilies({ ...families, invites });
+  const { kind, owner, other, scope } = request;
+  if (Date.now() >= request.expiresAt) {
+    return interaction.update({ content: '⏰ This invitation expired. Ask again in a bit.', components: [], allowedMentions: silent });
+  }
+  if (action === 'no') {
+    const text = kind.startsWith('adopt') ? '💌 ' + mention(interaction.user.id) + ' declined the family invitation.'
+      : '💖 Your game or family is still going.';
+    return interaction.update({ content: text, components: [], allowedMentions: silent });
+  }
+  if (action !== 'yes') return privateReply(interaction, 'That option is unavailable.');
+  let result;
+  if (kind === 'adopt_child' || kind === 'adopt_sibling') {
+    const sibling = kind === 'adopt_sibling';
+    const already = sibling ? hasSibling(families, scope, owner, other) : hasChild(families, scope, owner, other);
+    if (already) result = '🏡 You’re already family!';
+    else {
+      saveFamilies(changeFamily(families, scope, sibling ? 'sibling' : 'child', owner, other, true));
+      result = sibling ? '💞 ' + mention(owner) + ' and ' + mention(other) + ' are siblings now!'
+        : '🏡 ' + mention(other) + ' joined ' + mention(owner) + '’s family! Adopted kids: **' +
+          (familyFor(families, scope).children[owner]?.length ?? 0) + '**.';
+    }
+  } else if (kind === 'abort_child' || kind === 'abort_sibling') {
+    const sibling = kind === 'abort_sibling';
+    const exists = sibling ? hasSibling(families, scope, owner, other) : hasChild(families, scope, owner, other);
+    if (!exists) result = 'That family bond has already ended.';
+    else {
+      saveFamilies(changeFamily(families, scope, sibling ? 'sibling' : 'child', owner, other, false));
+      result = sibling ? '🕊️ The sibling bond with ' + mention(other) + ' has ended.'
+        : '🕊️ ' + mention(other) + ' was removed from your adopted kids.';
+    }
+  } else {
+    const target = kind === 'abort_self' ? owner : other;
+    const entry = activeRound(rounds, scope, target);
+    if (entry) {
+      save(entry[0]);
+      result = '🕊️ ' + mention(target) + ' ended this pregnancy game.';
+    } else result = 'That pregnancy game has already ended.';
+  }
+  return interaction.update({ content: result, components: [], allowedMentions: silent });
 }
 
 function buttons(id, options) {
@@ -233,28 +391,31 @@ function card(id, round) {
   switch (round.stage) {
     case 'invite':
       return {
-        content: parent + ', ' + mention(round.starter) + ' invited you to play the baby game. This invite expires ' + relative(round.due) + '.',
-        components: [buttons(id, [['accept', 'Accept', ButtonStyle.Success], ['decline', 'Decline', ButtonStyle.Secondary]])],
+        content: 'Very exciting invitation between two pregnant people..\n' + mention(round.starter) +
+          ' has invited ' + parent + ' to have a baby!!!\nDecide within ' + relative(round.due) + '.',
+        components: [buttons(id, [['accept', 'Accept!!! 💖', ButtonStyle.Success], ['decline', 'NOOOO pls accept', ButtonStyle.Secondary]])],
       };
     case 'reveal':
       return {
-        content: parent + ', your gender reveal opens ' + relative(round.due) +
-          '. Birth is estimated ' + relative(round.due + birthDelay) + ' if you reveal on time.',
-        components: [buttons(id, [['reveal', 'Start gender reveal', ButtonStyle.Primary], stop])],
+        content: Date.now() >= round.due
+          ? '🎉 ' + parent + ', it’s gender reveal time! Start your party when you’re ready.'
+          : '✨ **The countdown begins, ' + parent + '!**\nGender reveal ' + relative(round.due) +
+            '. Estimated birth ' + relative(round.due + birthDelay) + ' if you reveal on time.',
+        components: [buttons(id, [['reveal', 'Start gender reveal 🎉', ButtonStyle.Primary]])],
       };
     case 'party':
       return {
-        content: parent + ' is hosting a gender reveal party! Pick a result below.',
-        components: [buttons(id, [['girl', 'Girl', ButtonStyle.Primary], ['boy', 'Boy', ButtonStyle.Primary], stop])],
+        content: '🎊 **It’s ' + parent + '’s gender reveal party!** Everyone, prepare to act surprised.',
+        components: [buttons(id, [['girl', 'Girl 🎀', ButtonStyle.Primary], ['boy', 'Boy 🧸', ButtonStyle.Primary], stop])],
       };
     case 'birth': {
       const waiting = Date.now() < round.due;
       return {
-        content: parent + ' revealed the baby is a ' + round.result + '! ' +
-          (waiting ? 'The baby is due ' + relative(round.due) + '. Birth choices unlock then.' :
+        content: '🍼 **The reveal is in: it’s a ' + round.result + '!** ' + parent + ', ' +
+          (waiting ? 'your baby is due ' + relative(round.due) + '.' :
             round.context === InteractionContextType.BotDM ?
               'The baby has arrived! Play in a server or shared DM to choose a member as your kid.' :
-              'The baby has arrived! Pick an outcome.'),
+              'the baby has arrived! Birth weight **' + round.birthWeight + ' g**. ' + closestGuess(round)),
         components: [buttons(id, [
           ['choose', 'Choose a member', ButtonStyle.Primary, waiting || round.context === InteractionContextType.BotDM],
           ['loss', 'Miscarriage', ButtonStyle.Secondary, waiting],
@@ -264,7 +425,7 @@ function card(id, round) {
     }
     case 'child':
       return {
-        content: mention(round.child) + ', ' + parent + ' invited you to play as their kid. This invite expires ' + relative(round.due) + '.',
+        content: '🧸 ' + mention(round.child) + ', ' + parent + ' invited you to join their family as a kid! Reply ' + relative(round.due) + '.',
         components: [buttons(id, [['join', 'Accept', ButtonStyle.Success], ['pass', 'Decline', ButtonStyle.Secondary]])],
       };
   }
@@ -307,6 +468,7 @@ async function handle(interaction) {
     return privateReply(interaction, 'Add Pregnant Bot to this server to play here, or use it in a DM.');
   }
   if (interaction.isChatInputCommand()) return command(interaction);
+  if (interaction.isButton() && interaction.customId.startsWith('family:')) return familyResponse(interaction);
   if ((!interaction.isButton() && !interaction.isUserSelectMenu()) ||
       !interaction.customId.startsWith('baby:')) return;
 
@@ -319,8 +481,8 @@ async function handle(interaction) {
     const given = { ...round.gifts, [interaction.user.id]: gifts[action.slice(5)] };
     save(id, { ...round, gifts: given });
     return interaction.update({
-      content: mention(round.parent) + '’s baby shower is open! Pick a ridiculous gift. Gifts received: ' + Object.keys(given).length +
-        '. Latest gift: ' + given[interaction.user.id] + ' from ' + mention(interaction.user.id) + '.',
+      content: '🎁 ' + mention(interaction.user.id) + ' brought **' + given[interaction.user.id] + '**! Total gifts: **' +
+        Object.keys(given).length + '**.',
       allowedMentions: silent,
     });
   }
@@ -339,7 +501,7 @@ async function handle(interaction) {
     const accepted = action.startsWith('godparent_yes_');
     save(id, { ...round, godparentInvite: null, godparent: accepted ? invitation.user : round.godparent });
     return interaction.update({
-      content: accepted ? mention(invitation.user) + ' accepted the godparent invitation!' : 'The godparent invitation was declined.',
+      content: accepted ? '💖 ' + mention(invitation.user) + ' accepted the godparent invitation!' : '💌 The godparent invitation was declined.',
       components: [], allowedMentions: silent,
     });
   }
@@ -372,11 +534,14 @@ async function handle(interaction) {
   let message;
 
   if (action === 'stop' && !['invite', 'child'].includes(round.stage)) {
-    message = 'The round has ended.';
+    message = '🕊️ This pregnancy game has ended.';
   } else if (round.stage === 'invite' && now < round.due && action === 'accept') {
     updated = next('reveal', now + revealDelay);
   } else if (round.stage === 'invite' && now < round.due && action === 'decline') {
-    message = 'The invitation was declined.';
+    message = '💌 NOOOOOOO ' + mention(round.parent) + " declined the invitation. I'm so mad. I'm going to haunt " +
+      mention(round.parent) + " 'til they change their mind!!!!";
+  } else if (round.stage === 'invite' && now >= round.due) {
+    message = '⏰ The invitation expired before ' + mention(round.parent) + ' answered. Sad. Ask again in a bit.';
   } else if (round.stage === 'reveal' && now >= round.due && action === 'reveal') {
     updated = next('party', null);
   } else if (round.stage === 'party' && ['boy', 'girl'].includes(action)) {
@@ -384,7 +549,7 @@ async function handle(interaction) {
   } else if (round.stage === 'birth' && now < round.due && ['choose', 'loss', 'select'].includes(action)) {
     return interaction.update({ ...card(id, round), allowedMentions: silent });
   } else if (round.stage === 'birth' && now >= round.due && action === 'loss') {
-    message = 'This round ended with a miscarriage.';
+    message = '🕊️ This pregnancy game has ended in a miscarriage.';
   } else if (round.stage === 'birth' && now >= round.due && action === 'choose') {
     if (round.context === InteractionContextType.PrivateChannel && interaction.channelId !== round.channel) {
       return privateReply(interaction, 'Open the original chat and use /remind to choose a member.');
@@ -404,7 +569,9 @@ async function handle(interaction) {
     }
     updated = next('child', now + inviteDelay, { child: child.id });
   } else if (round.stage === 'child' && now < round.due && action === 'join') {
-    message = mention(round.child) + ' joined the game as ' + mention(round.parent) + '’s kid!';
+    saveFamilies(changeFamily(families, round.guild, 'child', round.parent, round.child, true));
+    message = '🏡 ' + mention(round.child) + ' joined ' + mention(round.parent) + '’s family! Adopted kids: **' +
+      (familyFor(families, round.guild).children[round.parent]?.length ?? 0) + '**.';
   } else if (round.stage === 'child' && now < round.due && action === 'pass') {
     updated = next('birth', now, { child: null, reminded: true });
   } else {
@@ -431,7 +598,23 @@ async function reminders() {
       if (rounds[id] !== round || round.due === null || Date.now() < round.due ||
           Date.now() < (reminderRetryAt.get(id) ?? 0)) continue;
       if (round.stage === 'invite') {
-        save(id);
+        try {
+          const channel = await client.channels.fetch(round.channel);
+          if (rounds[id] !== round) continue;
+          if (channel?.isSendable()) {
+            const sent = await channel.send({
+            content: '⏰ The invitation expired before ' + mention(round.parent) + ' answered. Sad. Ask again in a bit.',
+            allowedMentions: silent,
+            });
+            if (rounds[id] !== round) {
+              await sent.delete().catch(() => {});
+              continue;
+            }
+          }
+        } catch (error) {
+          console.warn('Could not announce expired invitation:', error.message);
+        }
+        if (rounds[id] === round) save(id);
         continue;
       }
       if (round.reminded) continue;
@@ -453,12 +636,12 @@ async function reminders() {
         }
         const expired = round.stage === 'child';
         const current = expired ? { ...round, stage: 'birth', child: null } : round;
-        const content = round.stage === 'reveal' ? 'Your gender reveal is ready!' :
+        const content = round.stage === 'reveal' ? null :
           expired ? 'The kid invitation expired. You can pick someone else.' :
-            'Your final choices are ready! The baby weighs ' + round.birthWeight + ' g. ' + closestGuess(round);
+            '👶 **The baby has arrived!** Birth weight **' + round.birthWeight + ' g**. ' + closestGuess(round);
         const response = card(id, current);
         const sent = await channel.send({
-          ...response, content: mention(round.parent) + ', ' + content,
+          ...response, content: content === null ? response.content : mention(round.parent) + ', ' + content,
           allowedMentions: ping(round.parent),
         });
         if (rounds[id] === round) {
@@ -489,7 +672,7 @@ client.on(Events.InteractionCreate, interaction => {
 
 client.once(Events.ClientReady, async ready => {
   try {
-    ready.user.setActivity('so excited for pregnancies!!', { type: ActivityType.Custom });
+    ready.user.setActivity('pregnancies yuppiee!!! so excited!', { type: ActivityType.Custom });
     let userInstall = false;
     try {
       const application = await ready.application.fetch();
@@ -523,6 +706,21 @@ client.once(Events.ClientReady, async ready => {
         { name: 'babypet', description: 'Give your baby a surprise imaginary pet' },
         { name: 'kick', description: 'Announce a dramatic baby kick' },
         { name: 'panic', description: 'Ask the server to help with a missing baby sock' },
+        {
+          name: 'adopt', description: 'Invite a child or sibling into your family',
+          options: [
+            { type: 6, name: 'user', description: 'Invite this person as your child' },
+            { type: 6, name: 'sibling', description: 'Invite this person as your sibling' },
+          ],
+        },
+        {
+          name: 'abort', description: 'End a pregnancy game or remove a family bond',
+          options: [
+            { type: 6, name: 'user', description: 'Remove your child or ask to end their pregnancy' },
+            { type: 6, name: 'sibling', description: 'Remove this sibling bond' },
+          ],
+        },
+        { name: 'family', description: 'See your adopted kids and siblings in this chat' },
       ];
     const register = enabled => ready.rest.put(Routes.applicationCommands(ready.application.id), {
       body: definitions.map(command => ({
