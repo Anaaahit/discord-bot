@@ -672,7 +672,7 @@ client.on(Events.InteractionCreate, interaction => {
 
 client.once(Events.ClientReady, async ready => {
   try {
-    ready.user.setActivity('pregnancies yuppiee!!! so excited!', { type: ActivityType.Custom });
+    ready.user.setActivity("I'm so mad that I'm going to impregnante y'all (kindly)", { type: ActivityType.Custom });
     let userInstall = false;
     try {
       const application = await ready.application.fetch();

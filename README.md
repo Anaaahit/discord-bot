@@ -22,7 +22,7 @@
 
 The parent can use their commands after accepting an invitation. Each parent can open one baby shower per round. Birth weight is a randomly generated game result.
 
-Family commands work without an active pregnancy. Adoption and sibling invitations expire after 10 minutes. Relationships persist in `families.json` and are separate for each server or shared DM. To choose between child and sibling, fill only one of the two Discord options (`user` or `sibling`). The bot’s status is **pregnancies yuppiee!!! so excited!**
+Family commands work without an active pregnancy. Adoption and sibling invitations expire after 10 minutes. Relationships persist in `families.json` and are separate for each server or shared DM. To choose between child and sibling, fill only one of the two Discord options (`user` or `sibling`). The bot’s status is **I'm so mad that I'm going to impregnante y'all (kindly)**.
 
 The defaults are four hours to the reveal and 24 hours from the gender choice to birth. Keep one copy of the bot running for on-time pings. It saves active rounds in `rounds.json` and checks overdue reminders when it starts again. If your Mac goes to sleep, reminders can arrive after the bot reconnects.
 
