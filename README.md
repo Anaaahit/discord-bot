@@ -21,15 +21,15 @@
 | `/family` | Show your adopted kids and siblings in this chat. |
 | `/marry couple member:@someone` | Propose a romantic marriage with the heart GIF. The other person accepts or declines within 10 minutes. |
 | `/marry platonic member:@someone` | Propose a platonic marriage with a lavender card. The other person accepts or declines within 10 minutes. |
-| `/divorce` | Confirm the end of your current marriage. Either spouse can do this. |
-| `/anniversary` | Show your marriage date and the number of days together. |
+| `/divorce member:@someone` | Confirm the end of your marriage with that partner only. Either spouse can do this. Leave the member blank if you have just one partner. |
+| `/anniversary` | Show your marriage dates and days together. Use `member:@someone` to view one partner. |
 | `/familytree member:@someone` | Post a family tree card publicly in the current channel. `member` defaults to you. |
 
 The parent can use their commands after accepting an invitation. Each parent can open one baby shower per round. Birth weight is a randomly generated game result.
 
 Family commands work without an active pregnancy. Adoption and sibling invitations expire after 10 minutes. Relationships persist in `families.json` and are separate for each server or shared DM. To choose between child and sibling, fill only one of the two Discord options (`user` or `sibling`). The bot’s status is **I'm so mad that I'm going to impregnante y'all (kindly)**.
 
-Marriage is available without an active pregnancy. Each person can have one romantic or platonic spouse at a time, and both people must accept. Marriages are saved across chats; the family tree shows that marriage plus adoptions and siblings from the current server or shared DM. The family tree response is visible to everyone in that chat.
+Marriage is available without an active pregnancy. Each person can have multiple romantic and platonic spouses at the same time, and both people must accept each marriage. Each pair can have one marriage. Marriages are saved across chats; the family tree shows romantic and platonic partners separately, plus adoptions and siblings from the current server or shared DM. The family tree response is visible to everyone in that chat. In bot DMs, `/divorce` and `/anniversary` also support the `user_id` option to select a partner who does not appear in the member picker.
 
 The defaults are four hours to the reveal and 24 hours from the gender choice to birth. Keep one copy of the bot running for on-time pings. It saves active rounds in `rounds.json` and checks overdue reminders when it starts again. If your Mac goes to sleep, reminders can arrive after the bot reconnects.
 

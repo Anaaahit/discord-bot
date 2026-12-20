@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canAnswerMarriage, changeFamily, changeMarriage, familyFor, hasChild, hasSibling, marriageFor } from '../family-state.js';
+import { canAnswerMarriage, changeFamily, changeMarriage, familyFor, hasChild, hasSibling, marriageFor, marriagesFor } from '../family-state.js';
 
 test('a parent can adopt any number of consenting children without replacing earlier kids', () => {
   let state = {};
@@ -23,15 +23,33 @@ test('sibling bonds are mutual, scoped to one chat, and revocable', () => {
   assert.equal(hasSibling(removed, 'dm:group', 'two', 'one'), false);
 });
 
-test('marriages require both people to be free, remain mutual across chats, and can end', () => {
-  const married = changeMarriage({}, 'ana', 'kai', 'platonic', 1234, true);
-  assert.deepEqual(marriageFor(married, 'ana'), { partner: 'kai', type: 'platonic', at: 1234 });
-  assert.deepEqual(marriageFor(married, 'kai'), { partner: 'ana', type: 'platonic', at: 1234 });
-  assert.throws(() => changeMarriage(married, 'ana', 'zoe', 'couple', 1235, true));
-  const ended = changeMarriage(married, 'ana', 'kai', 'platonic', 1234, false);
-  assert.equal(marriageFor(ended, 'kai'), null);
-  assert.deepEqual(changeMarriage(ended, 'ana', 'zoe', 'couple', 1235, true).marriages.zoe,
-    { partner: 'ana', type: 'couple', at: 1235 });
+test('multiple romantic and platonic partners coexist; divorce removes only the selected pair', () => {
+  let state = changeMarriage({}, 'ana', 'kai', 'platonic', 1234, true);
+  state = changeMarriage(state, 'ana', 'zoe', 'couple', 1235, true);
+  state = changeMarriage(state, 'ana', 'sam', 'couple', 1236, true);
+  state = changeMarriage(state, 'kai', 'zoe', 'platonic', 1237, true);
+  assert.equal(marriagesFor(state, 'ana').length, 3);
+  assert.deepEqual(marriageFor(state, 'kai', 'ana'), { partner: 'ana', type: 'platonic', at: 1234 });
+  assert.throws(() => changeMarriage(state, 'ana', 'kai', 'couple', 1238, true));
+  assert.throws(() => changeMarriage(state, 'ana', 'ana', 'couple', 1238, true));
+  const ended = changeMarriage(state, 'ana', 'kai', 'platonic', 1234, false);
+  assert.equal(marriageFor(ended, 'kai', 'ana'), null);
+  assert.equal(marriagesFor(ended, 'ana').length, 2);
+  assert.equal(marriagesFor(ended, 'kai').length, 1);
+  assert.equal(marriagesFor(ended, 'zoe').length, 2);
+  const remarried = changeMarriage(ended, 'ana', 'kai', 'platonic', 1239, true);
+  assert.throws(() => changeMarriage(remarried, 'ana', 'kai', 'platonic', 1234, false));
+});
+
+test('old single-partner saves keep their original marriage and dates', () => {
+  const old = { marriages: { ana: { partner: 'kai', type: 'couple', at: 1000 },
+    kai: { partner: 'ana', type: 'couple', at: 1000 } } };
+  assert.equal(marriagesFor(old, 'ana').length, 1);
+  const expanded = changeMarriage(old, 'ana', 'zoe', 'platonic', 2000, true);
+  assert.equal(marriagesFor(expanded, 'ana').length, 2);
+  assert.equal(marriageFor(expanded, 'ana', 'kai').at, 1000);
+  const ended = changeMarriage(expanded, 'kai', 'ana', 'couple', 1000, false);
+  assert.deepEqual(marriagesFor(ended, 'ana'), [{ partner: 'zoe', type: 'platonic', at: 2000 }]);
 });
 
 test('a proposal sent from one bot DM can only be accepted in the recipient bot DM', () => {

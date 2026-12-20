@@ -6,7 +6,7 @@ import {
   UserSelectMenuBuilder,
 } from 'discord.js';
 import { activeRound, canUseRound, inviteBlocked, scopeFor } from './game-state.js';
-import { canAnswerMarriage, changeFamily, changeMarriage, familyFor, hasChild, hasSibling, marriageFor } from './family-state.js';
+import { canAnswerMarriage, changeFamily, changeMarriage, familyFor, hasChild, hasSibling, marriageFor, marriagesFor } from './family-state.js';
 
 function minutes(name, fallback) {
   const value = Number(process.env[name] ?? fallback);
@@ -434,8 +434,8 @@ function shortList(ids) {
   const unique = [...new Set(ids)];
   if (!unique.length) return 'Nobody yet';
   // Keep the card readable even when someone has adopted a large family.
-  return unique.slice(0, 40).map(mention).join(', ') +
-    (unique.length > 40 ? '\n…and ' + (unique.length - 40) + ' more.' : '');
+  return unique.slice(0, 35).map(mention).join(', ') +
+    (unique.length > 35 ? '\n…and ' + (unique.length - 35) + ' more.' : '');
 }
 
 async function marriageCommand(interaction) {
@@ -446,13 +446,13 @@ async function marriageCommand(interaction) {
     const family = familyFor(families, scopeFor(interaction));
     const parents = Object.entries(family.children).filter(([, children]) => children.includes(person.id))
       .map(([parent]) => parent);
-    const marriage = marriageFor(families, person.id);
+    const marriages = marriagesFor(families, person.id);
     const embed = new EmbedBuilder().setColor(0x8bcfa7).setTitle('🌳 ' + person.displayName + '’s family tree')
       .setThumbnail(person.displayAvatarURL())
       .setDescription('A little look at ' + mention(person.id) + '’s family in this chat. 🌿')
       .addFields(
-        { name: marriage?.type === 'platonic' ? '🪻 Platonic spouse' : '💍 Spouse',
-          value: marriage ? mention(marriage.partner) : 'Nobody yet', inline: true },
+        { name: '💍 Romantic partners', value: shortList(marriages.filter(entry => entry.type === 'couple').map(entry => entry.partner)) },
+        { name: '🪻 Platonic partners', value: shortList(marriages.filter(entry => entry.type === 'platonic').map(entry => entry.partner)) },
         { name: '🌱 Parents', value: shortList(parents), inline: true },
         { name: '🫶 Siblings', value: shortList(family.siblings[person.id] ?? []), inline: true },
         { name: '👶 Adopted kids', value: shortList(family.children[person.id] ?? []) },
@@ -460,20 +460,37 @@ async function marriageCommand(interaction) {
       .setFooter({ text: 'Pregnant Bot • family tree' });
     return interaction.reply({ embeds: [embed], allowedMentions: silent });
   }
-  const marriage = marriageFor(families, owner);
+  const marriages = marriagesFor(families, owner);
+  const member = interaction.options.getUser('member');
+  const rawId = interaction.options.getString('user_id');
+  if (member && rawId) return privateReply(interaction, 'Choose either `member` or `user_id`.');
+  const targetId = member?.id ?? rawId?.trim().replace(/^<@!?(\d{17,20})>$/, '$1');
+  if (rawId && !/^\d{17,20}$/.test(targetId)) return privateReply(interaction, 'Paste a valid Discord user ID.');
+  const selected = targetId ? marriageFor(families, owner, targetId) : null;
   if (name === 'anniversary') {
-    if (!marriage) return privateReply(interaction, '💌 You haven’t married anyone yet.');
-    const days = Math.floor((Date.now() - marriage.at) / 86400000);
-    const embed = new EmbedBuilder().setColor(weddingColors[marriage.type])
-      .setTitle(marriage.type === 'couple' ? '💍 YOUR ANNIVERSARY' : '🪻 YOUR PLATONIC ANNIVERSARY')
-      .setDescription(mention(owner) + ' and ' + mention(marriage.partner) + ' have been married for **' + days +
-        ' ' + (days === 1 ? 'day' : 'days') + '**!\nSince <t:' + Math.floor(marriage.at / 1000) + ':D>. ✨');
+    if (!marriages.length) return privateReply(interaction, '💌 You haven’t married anyone yet.');
+    if (targetId && !selected) return privateReply(interaction, '💌 You aren’t married to that person.');
+    const entries = selected ? [selected] : marriages;
+    const lines = entries.slice(0, 25).map(entry => {
+      const days = Math.floor((Date.now() - entry.at) / 86400000);
+      return (entry.type === 'couple' ? '💍 ' : '🪻 ') + mention(entry.partner) + ' • **' + days +
+        ' ' + (days === 1 ? 'day' : 'days') + '**\nSince <t:' + Math.floor(entry.at / 1000) + ':D> ✨';
+    });
+    const embed = new EmbedBuilder().setColor(weddingColors[selected?.type ?? 'couple'])
+      .setTitle('💞 YOUR ANNIVERSARIES')
+      .setDescription(lines.join('\n\n') + (entries.length > 25 ? '\n\n…and ' + (entries.length - 25) +
+        ' more. Choose a partner to see their anniversary.' : ''));
     return interaction.reply({ embeds: [embed], allowedMentions: silent });
   }
   if (name === 'divorce') {
-    if (!marriage) return privateReply(interaction, '💌 You aren’t married right now.');
+    if (!marriages.length) return privateReply(interaction, '💌 You aren’t married right now.');
+    if (targetId && !selected) return privateReply(interaction, '💌 You aren’t married to that person.');
+    if (!targetId && marriages.length > 1) return privateReply(interaction,
+      '🕊️ Choose which partner to divorce with `/divorce member:` or `/divorce user_id:`.\nYour partners: ' +
+      shortList(marriages.map(entry => entry.partner)));
+    const marriage = selected ?? marriages[0];
     const id = randomUUID();
-    const request = { kind: 'divorce', owner, other: marriage.partner, recipient: owner,
+    const request = { kind: 'divorce', owner, other: marriage.partner, recipient: owner, marriageAt: marriage.at,
       channel: interaction.channelId, scope: scopeFor(interaction), expiresAt: Date.now() + inviteDelay };
     saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
     try {
@@ -489,28 +506,24 @@ async function marriageCommand(interaction) {
   }
 
   const kind = interaction.options.getSubcommand(true);
-  const member = interaction.options.getUser('member');
-  const rawId = interaction.options.getString('user_id');
   if (member && rawId || !member && !rawId) {
     return privateReply(interaction, 'Choose one person with `member` or `user_id`.');
   }
   let other = member;
   if (rawId) {
-    const id = rawId.trim().replace(/^<@!?(\d{17,20})>$/, '$1');
-    if (!/^\d{17,20}$/.test(id)) return privateReply(interaction, 'Paste a valid Discord user ID.');
-    other = await client.users.fetch(id).catch(() => null);
+    other = await client.users.fetch(targetId).catch(() => null);
     if (!other) return privateReply(interaction, 'I couldn’t find that user.');
   }
   if (other.bot || other.id === owner) return privateReply(interaction, 'Choose another person.');
   if (!interaction.guildId && interaction.context !== InteractionContextType.BotDM && !member) {
     return privateReply(interaction, 'In a shared DM, use `member` to pick someone in the chat.');
   }
-  if (marriage || marriageFor(families, other.id)) {
-    return privateReply(interaction, '💌 One of you is already married. End that marriage before proposing again.');
+  if (marriageFor(families, owner, other.id)) {
+    return privateReply(interaction, '💌 You two are already married!');
   }
   if (Object.values(families.invites).some(request => request.kind?.startsWith('marry_') &&
-      request.expiresAt > Date.now() && [owner, other.id].some(id => id === request.owner || id === request.other))) {
-    return privateReply(interaction, '💌 A proposal for one of you is already waiting for an answer.');
+      request.expiresAt > Date.now() && ([owner, other.id].includes(request.owner) && [owner, other.id].includes(request.other)))) {
+    return privateReply(interaction, '💌 A proposal between you two is already waiting for an answer.');
   }
   const id = randomUUID();
   const due = Date.now() + inviteDelay;
@@ -519,21 +532,24 @@ async function marriageCommand(interaction) {
     scope: scopeFor(interaction), channel: interaction.channelId, crossDM, expiresAt: due };
   const embed = weddingCard(kind, owner, other.id);
   embed.setThumbnail(other.displayAvatarURL());
+  saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
   if (crossDM) {
-    await interaction.deferReply();
     try {
-      const sent = await other.send({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
+      await interaction.deferReply();
+      const channel = await other.createDM();
+      const delivery = { ...request, channel: channel.id };
+      saveFamilies({ ...families, invites: { ...families.invites, [id]: delivery } });
+      await channel.send({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
         embeds: [embed], components: [marriageButtons(id, kind)], allowedMentions: silent });
-      request.channel = sent.channelId;
-      saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
-      return interaction.editReply({ content: '💌 Your proposal was sent to ' + mention(other.id) + ' in their bot DM! ' +
-        'They can answer ' + relative(due) + '.', allowedMentions: silent });
     } catch (error) {
+      const invites = { ...families.invites }; delete invites[id]; saveFamilies({ ...families, invites });
       console.warn('Could not deliver marriage proposal:', error.message);
+      if (!interaction.deferred) throw error;
       return interaction.editReply('I couldn’t DM them. Try proposing in a server or shared DM instead.');
     }
+    return interaction.editReply({ content: '💌 Your proposal was sent to ' + mention(other.id) + ' in their bot DM! ' +
+      'They can answer ' + relative(due) + '.', allowedMentions: silent });
   }
-  saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
   try {
     return await interaction.reply({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
       embeds: [embed], components: [marriageButtons(id, kind)], allowedMentions: ping(other.id) });
@@ -559,9 +575,10 @@ async function marriageResponse(interaction) {
   saveFamilies({ ...families, invites });
   const { owner, other, kind } = request;
   if (kind === 'divorce') {
-    const existing = marriageFor(families, owner);
+    const existing = marriageFor(families, owner, other);
+    if (Date.now() >= request.expiresAt) return interaction.update({ content: 'This confirmation expired.', components: [] });
     if (action === 'no') return interaction.update({ content: '💖 Your marriage is still going.', components: [] });
-    if (action !== 'yes' || !existing || existing.partner !== other) {
+    if (action !== 'yes' || !existing || request.marriageAt !== existing.at) {
       return interaction.update({ content: 'That marriage has already changed.', components: [] });
     }
     saveFamilies(changeMarriage(families, owner, other, existing.type, existing.at, false));
@@ -573,12 +590,12 @@ async function marriageResponse(interaction) {
   }
   const type = kind === 'marry_platonic' ? 'platonic' : 'couple';
   const status = Date.now() >= request.expiresAt ? 'expired' : action === 'no' ? 'no' : 'yes';
-  if (status === 'yes' && (marriageFor(families, owner) || marriageFor(families, other))) {
-    return interaction.update({ content: 'One of you is already married. The proposal is closed.',
+  if (status === 'yes' && marriageFor(families, owner, other)) {
+    return interaction.update({ content: 'You two are already married. The proposal is closed.',
       embeds: [], components: [] });
   }
   if (status === 'yes') saveFamilies(changeMarriage(families, owner, other, type, Date.now(), true));
-  const result = marriageResult(type, owner, other, status, marriageFor(families, owner)?.at);
+  const result = marriageResult(type, owner, other, status, marriageFor(families, owner, other)?.at);
   await interaction.update({ content: '', embeds: [result], components: [], allowedMentions: silent });
   if (request.crossDM) {
     await client.users.fetch(owner).then(user => user.send({ embeds: [result], allowedMentions: silent })).catch(() => {});
@@ -966,8 +983,14 @@ client.once(Events.ClientReady, async ready => {
             ] },
           ],
         },
-        { name: 'divorce', description: 'End your romantic or platonic marriage' },
-        { name: 'anniversary', description: 'See how long you have been married' },
+        { name: 'divorce', description: 'End a marriage with a chosen partner', options: [
+          { type: 6, name: 'member', description: 'Which partner to divorce' },
+          { type: 3, name: 'user_id', description: 'Partner Discord user ID (use in bot DMs)', min_length: 17, max_length: 24 },
+        ] },
+        { name: 'anniversary', description: 'See anniversaries with your partners', options: [
+          { type: 6, name: 'member', description: 'Show one partner’s anniversary' },
+          { type: 3, name: 'user_id', description: 'Partner Discord user ID (use in bot DMs)', min_length: 17, max_length: 24 },
+        ] },
         { name: 'familytree', description: 'Post a public family tree for you or a member',
           options: [{ type: 6, name: 'member', description: 'Whose family tree to show (defaults to you)' }] },
       ];
