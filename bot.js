@@ -148,7 +148,7 @@ async function command(interaction) {
       ? '⏰ **The countdown is on!** Gender reveal ' + relative(round.due) + '. Estimated birth ' + relative(round.due + birthDelay) + ' if you reveal on time.'
       : round.stage === 'party' ? '🎊 Choose the gender to start the 24-hour birth timer.'
       : round.stage === 'birth' ? '🍼 Your baby is due ' + relative(round.due) + '.'
-      : '🧸 The baby has arrived. The kid invitation expires ' + relative(round.due) + '.';
+      : '👶 The baby has arrived. The kid invitation expires ' + relative(round.due) + '.';
     return privateReply(interaction, timing);
   }
   if (name === 'ultrasound') {
@@ -280,7 +280,7 @@ async function familyCommand(interaction) {
     recipient = other.id;
     content = sibling
       ? '💞 **A sibling invitation!** ' + mention(owner) + ' wants ' + mention(recipient) + ' to be their sibling. Do you accept?'
-      : '🧸 **An adoption invitation!** ' + mention(owner) + ' would like to adopt ' + mention(recipient) +
+      : '🏡 **An adoption invitation!** ' + mention(owner) + ' would like to adopt ' + mention(recipient) +
         '. Do you want to join their family?';
     confirm = sibling ? 'Accept sibling 💖' : 'Accept adoption 💖';
     cancel = 'Decline';
@@ -406,7 +406,7 @@ function card(id, round) {
     case 'party':
       return {
         content: '🎊 **It’s ' + parent + '’s gender reveal party!** Everyone, prepare to act surprised.',
-        components: [buttons(id, [['girl', 'Girl 🎀', ButtonStyle.Primary], ['boy', 'Boy 🧸', ButtonStyle.Primary], stop])],
+        components: [buttons(id, [['girl', 'Girl 🎀', ButtonStyle.Primary], ['boy', 'Boy 🧢', ButtonStyle.Primary], stop])],
       };
     case 'birth': {
       const waiting = Date.now() < round.due;
@@ -425,7 +425,7 @@ function card(id, round) {
     }
     case 'child':
       return {
-        content: '🧸 ' + mention(round.child) + ', ' + parent + ' invited you to join their family as a kid! Reply ' + relative(round.due) + '.',
+        content: '👶 ' + mention(round.child) + ', ' + parent + ' invited you to join their family as a kid! Reply ' + relative(round.due) + '.',
         components: [buttons(id, [['join', 'Accept', ButtonStyle.Success], ['pass', 'Decline', ButtonStyle.Secondary]])],
       };
   }
