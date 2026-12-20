@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import {
-  ActionRowBuilder, ActivityType, ApplicationIntegrationType, ButtonBuilder, ButtonStyle, Client, Events,
+  ActionRowBuilder, ActivityType, ApplicationIntegrationType, ButtonBuilder, ButtonStyle, Client, EmbedBuilder, Events,
   GatewayIntentBits, InteractionContextType, MessageFlags, OAuth2Scopes, PermissionFlagsBits, Routes,
   UserSelectMenuBuilder,
 } from 'discord.js';
 import { activeRound, canUseRound, inviteBlocked, scopeFor } from './game-state.js';
-import { changeFamily, familyFor, hasChild, hasSibling } from './family-state.js';
+import { canAnswerMarriage, changeFamily, changeMarriage, familyFor, hasChild, hasSibling, marriageFor } from './family-state.js';
 
 function minutes(name, fallback) {
   const value = Number(process.env[name] ?? fallback);
@@ -19,6 +19,7 @@ function minutes(name, fallback) {
 const revealDelay = minutes('REVEAL_MINUTES', 240);
 const birthDelay = minutes('BIRTH_MINUTES', 1440);
 const inviteDelay = 10 * 60000;
+const heartGif = 'https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExZTAxZW54NXZscGNqYTcyYnk2MzUweG5lanVmNGwwbzE2ODhxdzR1MSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/mXE1uuXb8umXspIZCO/giphy.gif';
 const { DISCORD_TOKEN: token, DISCORD_SERVER_ID: serverId } = process.env;
 if (!token || (serverId && !/^\d{17,20}$/.test(serverId))) {
   throw new Error('Set DISCORD_TOKEN in .env. DISCORD_SERVER_ID, if present, must be a valid server ID.');
@@ -126,6 +127,7 @@ async function command(interaction) {
   const name = interaction.commandName;
   if (name === 'impregnant') return invite(interaction);
   if (name === 'adopt' || name === 'abort' || name === 'family') return familyCommand(interaction);
+  if (['marry', 'divorce', 'anniversary', 'familytree'].includes(name)) return marriageCommand(interaction);
   const target = name === 'guessbirth' ? (interaction.options.getUser('member')?.id ?? interaction.user.id) : interaction.user.id;
   const entry = activeRound(rounds, scopeFor(interaction), target);
   if (!entry) return privateReply(interaction, 'That member has no active pregnancy game.');
@@ -379,6 +381,210 @@ async function familyResponse(interaction) {
   return interaction.update({ content: result, components: [], allowedMentions: silent });
 }
 
+const weddingColors = { couple: 0xf2a7c6, platonic: 0xb8a3e8 };
+function weddingCard(kind, starter, partner) {
+  const romantic = kind === 'couple';
+  const embed = new EmbedBuilder()
+    .setColor(weddingColors[kind])
+    .setTitle(romantic ? '💍 WILL YOU MARRY ME?' : '🪻 A PLATONIC PROPOSAL')
+    .setDescription(romantic
+      ? mention(starter) + ' has a very important question for ' + mention(partner) + '…\n\n**Will you marry them?** 💖'
+      : mention(starter) + ' asked ' + mention(partner) + ' to be their platonic spouse!\n\n' +
+        '**No romance—just loyalty, shared snacks, and matching levels of chaos.**')
+    .setFooter({ text: 'Pregnant Bot • answer within 10 minutes' });
+  if (romantic) embed.setImage(heartGif);
+  return embed;
+}
+
+function marriageButtons(id, kind) {
+  const confirm = kind === 'divorce' ? 'End marriage' : kind === 'couple' ? 'YES, I DO 💖' : 'PLATONICALLY, I DO 🤝';
+  const decline = kind === 'divorce' ? 'Keep married' : kind === 'couple' ? 'No, sorry 🕊️' : 'No thank you 🫶';
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('marriage:' + id + ':yes')
+      .setLabel(confirm).setStyle(kind === 'divorce' ? ButtonStyle.Danger : ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('marriage:' + id + ':no')
+      .setLabel(decline).setStyle(ButtonStyle.Secondary),
+  );
+}
+
+function marriageResult(type, owner, other, status, at = Date.now()) {
+  const romantic = type === 'couple';
+  const titles = {
+    yes: romantic ? '💍 THE WEDDING BELLS ARE LOUD' : '🤝 PLATONICALLY MARRIED',
+    no: '💌 PROPOSAL DECLINED',
+    expired: '⏰ THE PROPOSAL EXPIRED',
+    ended: '🕊️ A NEW CHAPTER',
+  };
+  const descriptions = {
+    yes: romantic ? mention(owner) + ' and ' + mention(other) + ' are officially married!\n' +
+      'Someone get the tiny cake. This is family history now. ✨'
+      : mention(owner) + ' and ' + mention(other) + ' are officially platonic spouses!\n' +
+        'Besties with wedding privileges. Someone throw flowers. 🪻',
+    no: mention(other) + ' said no to ' + mention(owner) + '’s proposal. The flowers are being taken home.',
+    expired: mention(other) + ' didn’t answer ' + mention(owner) + '’s proposal in time. Try again later.',
+    ended: mention(owner) + ' and ' + mention(other) + ' have gone their separate ways. The tiny cake can stay.',
+  };
+  const embed = new EmbedBuilder().setColor(weddingColors[type]).setTitle(titles[status])
+    .setDescription(descriptions[status]);
+  if (status === 'yes') embed.setFooter({ text: 'Officially married' }).setTimestamp(at);
+  return embed;
+}
+
+function shortList(ids) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return 'Nobody yet';
+  // Keep the card readable even when someone has adopted a large family.
+  return unique.slice(0, 40).map(mention).join(', ') +
+    (unique.length > 40 ? '\n…and ' + (unique.length - 40) + ' more.' : '');
+}
+
+async function marriageCommand(interaction) {
+  const owner = interaction.user.id;
+  const name = interaction.commandName;
+  if (name === 'familytree') {
+    const person = interaction.options.getUser('member') ?? interaction.user;
+    const family = familyFor(families, scopeFor(interaction));
+    const parents = Object.entries(family.children).filter(([, children]) => children.includes(person.id))
+      .map(([parent]) => parent);
+    const marriage = marriageFor(families, person.id);
+    const embed = new EmbedBuilder().setColor(0x8bcfa7).setTitle('🌳 ' + person.displayName + '’s family tree')
+      .setThumbnail(person.displayAvatarURL())
+      .setDescription('A little look at ' + mention(person.id) + '’s family in this chat. 🌿')
+      .addFields(
+        { name: marriage?.type === 'platonic' ? '🪻 Platonic spouse' : '💍 Spouse',
+          value: marriage ? mention(marriage.partner) : 'Nobody yet', inline: true },
+        { name: '🌱 Parents', value: shortList(parents), inline: true },
+        { name: '🫶 Siblings', value: shortList(family.siblings[person.id] ?? []), inline: true },
+        { name: '👶 Adopted kids', value: shortList(family.children[person.id] ?? []) },
+      )
+      .setFooter({ text: 'Pregnant Bot • family tree' });
+    return interaction.reply({ embeds: [embed], allowedMentions: silent });
+  }
+  const marriage = marriageFor(families, owner);
+  if (name === 'anniversary') {
+    if (!marriage) return privateReply(interaction, '💌 You haven’t married anyone yet.');
+    const days = Math.floor((Date.now() - marriage.at) / 86400000);
+    const embed = new EmbedBuilder().setColor(weddingColors[marriage.type])
+      .setTitle(marriage.type === 'couple' ? '💍 YOUR ANNIVERSARY' : '🪻 YOUR PLATONIC ANNIVERSARY')
+      .setDescription(mention(owner) + ' and ' + mention(marriage.partner) + ' have been married for **' + days +
+        ' ' + (days === 1 ? 'day' : 'days') + '**!\nSince <t:' + Math.floor(marriage.at / 1000) + ':D>. ✨');
+    return interaction.reply({ embeds: [embed], allowedMentions: silent });
+  }
+  if (name === 'divorce') {
+    if (!marriage) return privateReply(interaction, '💌 You aren’t married right now.');
+    const id = randomUUID();
+    const request = { kind: 'divorce', owner, other: marriage.partner, recipient: owner,
+      channel: interaction.channelId, scope: scopeFor(interaction), expiresAt: Date.now() + inviteDelay };
+    saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
+    try {
+      return await interaction.reply({
+        content: '🕊️ End your ' + (marriage.type === 'platonic' ? 'platonic ' : '') + 'marriage with ' +
+          mention(marriage.partner) + '?',
+        components: [marriageButtons(id, 'divorce')], flags: MessageFlags.Ephemeral, allowedMentions: silent,
+      });
+    } catch (error) {
+      const invites = { ...families.invites }; delete invites[id]; saveFamilies({ ...families, invites });
+      throw error;
+    }
+  }
+
+  const kind = interaction.options.getSubcommand(true);
+  const member = interaction.options.getUser('member');
+  const rawId = interaction.options.getString('user_id');
+  if (member && rawId || !member && !rawId) {
+    return privateReply(interaction, 'Choose one person with `member` or `user_id`.');
+  }
+  let other = member;
+  if (rawId) {
+    const id = rawId.trim().replace(/^<@!?(\d{17,20})>$/, '$1');
+    if (!/^\d{17,20}$/.test(id)) return privateReply(interaction, 'Paste a valid Discord user ID.');
+    other = await client.users.fetch(id).catch(() => null);
+    if (!other) return privateReply(interaction, 'I couldn’t find that user.');
+  }
+  if (other.bot || other.id === owner) return privateReply(interaction, 'Choose another person.');
+  if (!interaction.guildId && interaction.context !== InteractionContextType.BotDM && !member) {
+    return privateReply(interaction, 'In a shared DM, use `member` to pick someone in the chat.');
+  }
+  if (marriage || marriageFor(families, other.id)) {
+    return privateReply(interaction, '💌 One of you is already married. End that marriage before proposing again.');
+  }
+  if (Object.values(families.invites).some(request => request.kind?.startsWith('marry_') &&
+      request.expiresAt > Date.now() && [owner, other.id].some(id => id === request.owner || id === request.other))) {
+    return privateReply(interaction, '💌 A proposal for one of you is already waiting for an answer.');
+  }
+  const id = randomUUID();
+  const due = Date.now() + inviteDelay;
+  const crossDM = interaction.context === InteractionContextType.BotDM;
+  const request = { kind: 'marry_' + kind, owner, other: other.id, recipient: other.id,
+    scope: scopeFor(interaction), channel: interaction.channelId, crossDM, expiresAt: due };
+  const embed = weddingCard(kind, owner, other.id);
+  embed.setThumbnail(other.displayAvatarURL());
+  if (crossDM) {
+    await interaction.deferReply();
+    try {
+      const sent = await other.send({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
+        embeds: [embed], components: [marriageButtons(id, kind)], allowedMentions: silent });
+      request.channel = sent.channelId;
+      saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
+      return interaction.editReply({ content: '💌 Your proposal was sent to ' + mention(other.id) + ' in their bot DM! ' +
+        'They can answer ' + relative(due) + '.', allowedMentions: silent });
+    } catch (error) {
+      console.warn('Could not deliver marriage proposal:', error.message);
+      return interaction.editReply('I couldn’t DM them. Try proposing in a server or shared DM instead.');
+    }
+  }
+  saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
+  try {
+    return await interaction.reply({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
+      embeds: [embed], components: [marriageButtons(id, kind)], allowedMentions: ping(other.id) });
+  } catch (error) {
+    const invites = { ...families.invites }; delete invites[id]; saveFamilies({ ...families, invites });
+    throw error;
+  }
+}
+
+async function marriageResponse(interaction) {
+  const [, id, action] = interaction.customId.split(':');
+  if (!['yes', 'no'].includes(action)) return privateReply(interaction, 'That option is unavailable.');
+  const request = families.invites[id];
+  if (!request) return privateReply(interaction, '💌 This proposal is no longer active.');
+  if (request.recipient !== interaction.user.id) {
+    return privateReply(interaction, 'This choice is for ' + mention(request.recipient) + '.');
+  }
+  if (!canAnswerMarriage(request, { userId: interaction.user.id, channelId: interaction.channelId,
+    scope: scopeFor(interaction), botDM: interaction.context === InteractionContextType.BotDM })) {
+    return privateReply(interaction, 'This choice belongs to another chat.');
+  }
+  const invites = { ...families.invites }; delete invites[id];
+  saveFamilies({ ...families, invites });
+  const { owner, other, kind } = request;
+  if (kind === 'divorce') {
+    const existing = marriageFor(families, owner);
+    if (action === 'no') return interaction.update({ content: '💖 Your marriage is still going.', components: [] });
+    if (action !== 'yes' || !existing || existing.partner !== other) {
+      return interaction.update({ content: 'That marriage has already changed.', components: [] });
+    }
+    saveFamilies(changeMarriage(families, owner, other, existing.type, existing.at, false));
+    await interaction.update({ content: '', embeds: [marriageResult(existing.type, owner, other, 'ended')],
+      components: [], allowedMentions: silent });
+    await client.users.fetch(other).then(user => user.send({ embeds: [marriageResult(existing.type, owner, other, 'ended')],
+      allowedMentions: silent })).catch(() => {});
+    return;
+  }
+  const type = kind === 'marry_platonic' ? 'platonic' : 'couple';
+  const status = Date.now() >= request.expiresAt ? 'expired' : action === 'no' ? 'no' : 'yes';
+  if (status === 'yes' && (marriageFor(families, owner) || marriageFor(families, other))) {
+    return interaction.update({ content: 'One of you is already married. The proposal is closed.',
+      embeds: [], components: [] });
+  }
+  if (status === 'yes') saveFamilies(changeMarriage(families, owner, other, type, Date.now(), true));
+  const result = marriageResult(type, owner, other, status, marriageFor(families, owner)?.at);
+  await interaction.update({ content: '', embeds: [result], components: [], allowedMentions: silent });
+  if (request.crossDM) {
+    await client.users.fetch(owner).then(user => user.send({ embeds: [result], allowedMentions: silent })).catch(() => {});
+  }
+}
+
 function buttons(id, options) {
   return new ActionRowBuilder().addComponents(options.map(([action, label, style, disabled = false]) =>
     new ButtonBuilder().setCustomId('baby:' + id + ':' + action).setLabel(label).setStyle(style).setDisabled(disabled)
@@ -468,6 +674,7 @@ async function handle(interaction) {
     return privateReply(interaction, 'Add Pregnant Bot to this server to play here, or use it in a DM.');
   }
   if (interaction.isChatInputCommand()) return command(interaction);
+  if (interaction.isButton() && interaction.customId.startsWith('marriage:')) return marriageResponse(interaction);
   if (interaction.isButton() && interaction.customId.startsWith('family:')) return familyResponse(interaction);
   if ((!interaction.isButton() && !interaction.isUserSelectMenu()) ||
       !interaction.customId.startsWith('baby:')) return;
@@ -593,6 +800,31 @@ async function reminders() {
   if (checking) return;
   checking = true;
   try {
+    for (const [id, request] of Object.entries(families.invites)) {
+      if (!['marry_couple', 'marry_platonic', 'divorce'].includes(request.kind) ||
+          Date.now() < request.expiresAt || families.invites[id] !== request) continue;
+      const invites = { ...families.invites }; delete invites[id];
+      saveFamilies({ ...families, invites });
+      if (request.kind === 'divorce') continue;
+      const result = marriageResult(request.kind === 'marry_couple' ? 'couple' : 'platonic',
+        request.owner, request.other, 'expired');
+      try {
+        if (request.crossDM) {
+          const target = await client.users.fetch(request.recipient);
+          await target.send({ embeds: [result], allowedMentions: silent });
+        } else {
+          const channel = await client.channels.fetch(request.channel);
+          if (!channel?.isSendable()) throw new Error('Original chat cannot receive scheduled messages.');
+          await channel.send({ embeds: [result], allowedMentions: silent });
+        }
+      } catch (error) {
+        console.warn('Could not announce expired proposal in the chat:', error.message);
+      }
+      if (request.crossDM || request.scope.startsWith('dm:')) {
+        await client.users.fetch(request.owner).then(user => user.send({ embeds: [result],
+          allowedMentions: silent })).catch(() => {});
+      }
+    }
     for (const [id, savedRound] of Object.entries(rounds)) {
       let round = savedRound;
       if (rounds[id] !== round || round.due === null || Date.now() < round.due ||
@@ -721,6 +953,23 @@ client.once(Events.ClientReady, async ready => {
           ],
         },
         { name: 'family', description: 'See your adopted kids and siblings in this chat' },
+        {
+          name: 'marry', description: 'Propose a romantic or platonic marriage',
+          options: [
+            { type: 1, name: 'couple', description: 'Propose a romantic marriage', options: [
+              { type: 6, name: 'member', description: 'Person to propose to in this chat' },
+              { type: 3, name: 'user_id', description: 'Discord user ID (use in a DM with the bot)', min_length: 17, max_length: 24 },
+            ] },
+            { type: 1, name: 'platonic', description: 'Propose a platonic marriage', options: [
+              { type: 6, name: 'member', description: 'Person to propose to in this chat' },
+              { type: 3, name: 'user_id', description: 'Discord user ID (use in a DM with the bot)', min_length: 17, max_length: 24 },
+            ] },
+          ],
+        },
+        { name: 'divorce', description: 'End your romantic or platonic marriage' },
+        { name: 'anniversary', description: 'See how long you have been married' },
+        { name: 'familytree', description: 'Post a public family tree for you or a member',
+          options: [{ type: 6, name: 'member', description: 'Whose family tree to show (defaults to you)' }] },
       ];
     const register = enabled => ready.rest.put(Routes.applicationCommands(ready.application.id), {
       body: definitions.map(command => ({
@@ -733,14 +982,19 @@ client.once(Events.ClientReady, async ready => {
           : [InteractionContextType.Guild, InteractionContextType.BotDM],
       })),
     });
+    let registered;
     try {
-      await register(userInstall);
+      registered = await register(userInstall);
     } catch (error) {
       if (!userInstall) throw error;
       console.warn('Shared-DM commands could not be registered; using server and bot DMs:', error.message);
       userInstall = false;
-      await register(false);
+      registered = await register(false);
     }
+    if (!Array.isArray(registered) || !registered.some(item => item.name === 'marry')) {
+      throw new Error('Discord did not confirm the /marry command registration.');
+    }
+    console.log('Registered slash commands: ' + registered.map(item => '/' + item.name).join(', '));
     if (serverId) {
       try {
         await ready.rest.put(Routes.applicationGuildCommands(ready.application.id, serverId), { body: [] });
@@ -750,7 +1004,7 @@ client.once(Events.ClientReady, async ready => {
     }
     console.log('Invite link: ' + ready.generateInvite({
       scopes: [OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands],
-      permissions: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages],
+      permissions: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks],
     }));
     if (userInstall) {
       console.log('Account install link for shared DMs: https://discord.com/oauth2/authorize?client_id=' +

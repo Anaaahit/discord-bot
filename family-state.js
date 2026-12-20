@@ -10,6 +10,33 @@ export function hasSibling(state, scope, first, second) {
   return (familyFor(state, scope).siblings[first] ?? []).includes(second);
 }
 
+export function marriageFor(state, user) {
+  return state.marriages?.[user] ?? null;
+}
+
+export function canAnswerMarriage(request, { userId, channelId, scope, botDM }) {
+  return request.recipient === userId && request.channel === channelId &&
+    (request.crossDM ? botDM : request.scope === scope);
+}
+
+export function changeMarriage(state, first, second, type, at, add) {
+  const next = structuredClone(state);
+  next.marriages ??= {};
+  if (add) {
+    if (first === second || next.marriages[first] || next.marriages[second] ||
+        !['couple', 'platonic'].includes(type)) throw new Error('Marriage is unavailable.');
+    next.marriages[first] = { partner: second, type, at };
+    next.marriages[second] = { partner: first, type, at };
+  } else {
+    if (next.marriages[first]?.partner !== second || next.marriages[second]?.partner !== first) {
+      throw new Error('Marriage has changed.');
+    }
+    delete next.marriages[first];
+    delete next.marriages[second];
+  }
+  return next;
+}
+
 export function changeFamily(state, scope, kind, first, second, add) {
   const next = structuredClone(state);
   next.relationships ??= {};
