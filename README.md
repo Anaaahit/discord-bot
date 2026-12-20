@@ -19,8 +19,8 @@
 | `/abort user:@someone` | Remove your adopted child; otherwise ask that person to confirm ending their own active pregnancy game. |
 | `/abort sibling:@someone` | Confirm removal of your mutual sibling bond. |
 | `/family` | Show your adopted kids and siblings in this chat. |
-| `/marry couple member:@someone` | Propose a romantic marriage with the heart GIF. The other person accepts or declines within 10 minutes. |
-| `/marry platonic member:@someone` | Propose a platonic marriage with a lavender card. The other person accepts or declines within 10 minutes. |
+| `/marry couple member:@someone` | Propose a romantic marriage with the heart GIF. The other person can accept or decline whenever they are ready. |
+| `/marry platonic member:@someone` | Propose a platonic marriage with a lavender card. The other person can accept or decline whenever they are ready. |
 | `/divorce member:@someone` | Confirm the end of your marriage with that partner only. Either spouse can do this. Leave the member blank if you have just one partner. |
 | `/anniversary` | Show your marriage dates and days together. Use `member:@someone` to view one partner. |
 | `/familytree member:@someone` | Post a family tree card publicly in the current channel. `member` defaults to you. |

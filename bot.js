@@ -391,7 +391,7 @@ function weddingCard(kind, starter, partner) {
       ? mention(starter) + ' has a very important question for ' + mention(partner) + '…\n\n**Will you marry them?** 💖'
       : mention(starter) + ' asked ' + mention(partner) + ' to be their platonic spouse!\n\n' +
         '**No romance—just loyalty, shared snacks, and matching levels of chaos.**')
-    .setFooter({ text: 'Pregnant Bot • answer within 10 minutes' });
+    .setFooter({ text: 'Pregnant Bot' });
   if (romantic) embed.setImage(heartGif);
   return embed;
 }
@@ -412,7 +412,6 @@ function marriageResult(type, owner, other, status, at = Date.now()) {
   const titles = {
     yes: romantic ? '💍 THE WEDDING BELLS ARE LOUD' : '🤝 PLATONICALLY MARRIED',
     no: '💌 PROPOSAL DECLINED',
-    expired: '⏰ THE PROPOSAL EXPIRED',
     ended: '🕊️ A NEW CHAPTER',
   };
   const descriptions = {
@@ -421,7 +420,6 @@ function marriageResult(type, owner, other, status, at = Date.now()) {
       : mention(owner) + ' and ' + mention(other) + ' are officially platonic spouses!\n' +
         'Besties with wedding privileges. Someone throw flowers. 🪻',
     no: mention(other) + ' said no to ' + mention(owner) + '’s proposal. The flowers are being taken home.',
-    expired: mention(other) + ' didn’t answer ' + mention(owner) + '’s proposal in time. Try again later.',
     ended: mention(owner) + ' and ' + mention(other) + ' have gone their separate ways. The tiny cake can stay.',
   };
   const embed = new EmbedBuilder().setColor(weddingColors[type]).setTitle(titles[status])
@@ -522,14 +520,13 @@ async function marriageCommand(interaction) {
     return privateReply(interaction, '💌 You two are already married!');
   }
   if (Object.values(families.invites).some(request => request.kind?.startsWith('marry_') &&
-      request.expiresAt > Date.now() && ([owner, other.id].includes(request.owner) && [owner, other.id].includes(request.other)))) {
+      [owner, other.id].includes(request.owner) && [owner, other.id].includes(request.other))) {
     return privateReply(interaction, '💌 A proposal between you two is already waiting for an answer.');
   }
   const id = randomUUID();
-  const due = Date.now() + inviteDelay;
   const crossDM = interaction.context === InteractionContextType.BotDM;
   const request = { kind: 'marry_' + kind, owner, other: other.id, recipient: other.id,
-    scope: scopeFor(interaction), channel: interaction.channelId, crossDM, expiresAt: due };
+    scope: scopeFor(interaction), channel: interaction.channelId, crossDM };
   const embed = weddingCard(kind, owner, other.id);
   embed.setThumbnail(other.displayAvatarURL());
   saveFamilies({ ...families, invites: { ...families.invites, [id]: request } });
@@ -548,7 +545,7 @@ async function marriageCommand(interaction) {
       return interaction.editReply('I couldn’t DM them. Try proposing in a server or shared DM instead.');
     }
     return interaction.editReply({ content: '💌 Your proposal was sent to ' + mention(other.id) + ' in their bot DM! ' +
-      'They can answer ' + relative(due) + '.', allowedMentions: silent });
+      'They can answer whenever they’re ready.', allowedMentions: silent });
   }
   try {
     return await interaction.reply({ content: mention(other.id) + ', a proposal from ' + mention(owner) + '!',
@@ -589,7 +586,7 @@ async function marriageResponse(interaction) {
     return;
   }
   const type = kind === 'marry_platonic' ? 'platonic' : 'couple';
-  const status = Date.now() >= request.expiresAt ? 'expired' : action === 'no' ? 'no' : 'yes';
+  const status = action === 'no' ? 'no' : 'yes';
   if (status === 'yes' && marriageFor(families, owner, other)) {
     return interaction.update({ content: 'You two are already married. The proposal is closed.',
       embeds: [], components: [] });
@@ -818,29 +815,10 @@ async function reminders() {
   checking = true;
   try {
     for (const [id, request] of Object.entries(families.invites)) {
-      if (!['marry_couple', 'marry_platonic', 'divorce'].includes(request.kind) ||
+      if (request.kind !== 'divorce' ||
           Date.now() < request.expiresAt || families.invites[id] !== request) continue;
       const invites = { ...families.invites }; delete invites[id];
       saveFamilies({ ...families, invites });
-      if (request.kind === 'divorce') continue;
-      const result = marriageResult(request.kind === 'marry_couple' ? 'couple' : 'platonic',
-        request.owner, request.other, 'expired');
-      try {
-        if (request.crossDM) {
-          const target = await client.users.fetch(request.recipient);
-          await target.send({ embeds: [result], allowedMentions: silent });
-        } else {
-          const channel = await client.channels.fetch(request.channel);
-          if (!channel?.isSendable()) throw new Error('Original chat cannot receive scheduled messages.');
-          await channel.send({ embeds: [result], allowedMentions: silent });
-        }
-      } catch (error) {
-        console.warn('Could not announce expired proposal in the chat:', error.message);
-      }
-      if (request.crossDM || request.scope.startsWith('dm:')) {
-        await client.users.fetch(request.owner).then(user => user.send({ embeds: [result],
-          allowedMentions: silent })).catch(() => {});
-      }
     }
     for (const [id, savedRound] of Object.entries(rounds)) {
       let round = savedRound;
